@@ -58,9 +58,38 @@
     //   row0:  5  6  7  8         LC(W) MCLK MB4 MB5
     //   row1: 15 16 17 18         LEFT LCLK RCLK RIGHT
     //   row2: 25 26 27 28         MO(SCROLL) SCRL_DN SCRL_UP LCTRL
-    //   row3: 33                  trans(td_lctl)
-    //   ※ 左手 D F G(12-14) と親指 34 35 は trans だが、押すと BALL 層を抜ける。
-    excluded-positions = <5 6 7 8 15 16 17 18 25 26 27 28 33>;
+    //   row3: 33 35               trans(td_lctl) trans(mt LSHFT LANG2)
+    //
+    // 33/35 を入れているのは Ctrl+クリック / Shift+クリックのため。
+    // これらを外すと、修飾キーを押した瞬間に BALL 層が解除され、
+    // 続くクリックが L0 の &kp J などになってしまう。
+    //   ※ 左手 D F G(12-14) と親指 34 (td0 NAV) は trans だが、
+    //      押すと BALL 層を抜ける (通常の打鍵なので意図どおり)。
+    excluded-positions = <5 6 7 8 15 16 17 18 25 26 27 28 33 35>;
+};
+
+// === クリック / スクロールでも BALL 層の寿命を延ばす ===
+// zip_temp_layer がタイマー(layer_disable_works[BALL])を再セットするのは
+// 「ポインタ入力イベントを受けたとき」だけで、キー押下では延長されない。
+// ZMK v0.3 も上流 main も実装は同じ (k_work_reschedule は
+// temp_layer_handle_event の中の一箇所のみ)。
+// そのためボールを止めてクリックを連打すると、最後のボール移動から
+// 500ms でレイヤーが落ちていた。
+//
+// &mkp / &msc は ZMK 側でそれぞれ独立した zmk,input-listener を持つ
+// 仮想入力デバイスなので、同じ &zip_temp_layer インスタンスを付けると
+// クリック/スクロールの押下・離上ごとに同じタイマーが再セットされる。
+// temp_layer_handle_event は常に ZMK_INPUT_PROC_CONTINUE を返すため、
+// クリックそのものは通常どおりホストへ送られる。
+//
+// 1000ms はクリック後に維持する時間。excluded-positions により通常キーを
+// 打てば即座に抜けるので、長くしても誤爆は増えない (2000〜3000 でもよい)。
+&mkp_input_listener {
+    input-processors = <&zip_temp_layer BALL 1000>;
+};
+
+&msc_input_listener {
+    input-processors = <&zip_temp_layer BALL 1000>;
 };
 
 / {
