@@ -1,0 +1,15 @@
+# このリポジトリ自体を Zephyr モジュールとして登録するための宣言。
+# ZMK の build-user-config.yml は、リポジトリ直下に zephyr/module.yml が
+# あると -DZMK_EXTRA_MODULES='<リポジトリ>' を付けてビルドする。
+# これにより src/ の入力プロセッサと dts/bindings/ がそのまま使える。
+#
+# board_root は設定していない。シールドは従来どおり ZMK の
+# config/boards 機構 (modules.cmake が ZMK_CONFIG を BOARD_ROOT に追加) で
+# 見つかっており、ここで board_root を足すと同じシールドが二重に
+# 登録されるおそれがあるため。
+name: zmk-config-keyball39
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: .

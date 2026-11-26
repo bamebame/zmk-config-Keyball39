@@ -40,64 +40,56 @@
 // === トラックボール操作時の BALL 層自動切り替え ===
 // ドライバ側の automouse-layer は無効化し、ZMK 標準の入力プロセッサで制御する。
 // (keyball39_right.overlay の automouse-layer = <(-1)> と対で機能する)
-&zip_temp_layer {
-    // 直前の打鍵から 300ms 以内はボールを動かしても BALL 層へ入らない。
-    // タイピング中に手のひらがボールに触れたときの誤爆を防ぐ。
-    //
-    // 150ms では足りなかった。60 WPM のタイピングは打鍵間隔が約 200ms あるため、
-    // ほぼ全ての文字間に抑制窓を超える隙ができ、そこで誤爆していた。
-    // 300ms は 40 WPM 相当。
-    //
-    // 抑制されるのはレイヤー切替だけで、ポインタ移動は影響を受けない
-    // (temp_layer_handle_event は常に ZMK_INPUT_PROC_CONTINUE を返す)。
-    // つまりカーソルは打鍵直後でも動き、クリックキーが使えるまで 300ms 待つだけ。
-    require-prior-idle-ms = <300>;
-
-    // ここに挙げた位置「以外」のキーを押すと BALL 層を即座に解除する。
-    // = BALL 層で実際に使うキー(右手クラスタ + 左親指 td_lctl)だけを列挙。
-    //   row0:  5  6  7  8         LC(W) MCLK MB4 MB5
-    //   row1: 15 16 17 18         LEFT LCLK RCLK RIGHT
-    //   row2: 25 26 27 28         MO(SCROLL) SCRL_DN SCRL_UP LCTRL
-    //   row3: 33 35               trans(td_lctl) trans(mt LSHFT LANG2)
-    //
-    // 33/35 を入れているのは Ctrl+クリック / Shift+クリックのため。
-    // これらを外すと、修飾キーを押した瞬間に BALL 層が解除され、
-    // 続くクリックが L0 の &kp J などになってしまう。
-    //   ※ 左手 D F G(12-14) と親指 34 (td0 NAV) は trans だが、
-    //      押すと BALL 層を抜ける (通常の打鍵なので意図どおり)。
-    excluded-positions = <5 6 7 8 15 16 17 18 25 26 27 28 33 35>;
-};
-
-// === クリック / スクロールでも BALL 層の寿命を延ばす ===
-// zip_temp_layer がタイマー(layer_disable_works[BALL])を再セットするのは
-// 「ポインタ入力イベントを受けたとき」だけで、キー押下では延長されない。
-// ZMK v0.3 も上流 main も実装は同じ (k_work_reschedule は
-// temp_layer_handle_event の中の一箇所のみ)。
+// 自前の入力プロセッサ (src/input_processor_sticky_temp_layer.c) を使う。
+// ZMK 標準の zip_temp_layer は、無効化タイマーを再セットしている箇所が
+// temp_layer_handle_event() の中の 1 行だけで、これは入力リスナー経由で
+// ポインタ入力イベントが来たときしか呼ばれない。キー押下は別経路
+// (handle_position_state_changed) で届くが、そこには解除の処理しか無い。
 // そのためボールを止めてクリックを連打すると、最後のボール移動から
-// 500ms でレイヤーが落ちていた。
-//
-// &mkp / &msc は ZMK 側でそれぞれ独立した zmk,input-listener を持つ
-// 仮想入力デバイスなので、同じ &zip_temp_layer インスタンスを付けると
-// クリック/スクロールの押下・離上ごとに同じタイマーが再セットされる。
-// temp_layer_handle_event は常に ZMK_INPUT_PROC_CONTINUE を返すため、
-// クリックそのものは通常どおりホストへ送られる。
-//
-// 1000ms はクリック後に維持する時間。excluded-positions により通常キーを
-// 打てば即座に抜けるので、長くしても誤爆は増えない (2000〜3000 でもよい)。
-&mkp_input_listener {
-    input-processors = <&zip_temp_layer BALL 1000>;
-};
+// タイムアウト時間で BALL 層が落ちていた。
+// sticky 版は excluded-positions のキーの押下・離上でもタイマーを延長する。
+/ {
+    zip_sticky_temp_layer: zip_sticky_temp_layer {
+        compatible = "zmk,input-processor-sticky-temp-layer";
+        #input-processor-cells = <2>;
 
-&msc_input_listener {
-    input-processors = <&zip_temp_layer BALL 1000>;
+        // 直前の打鍵から 300ms 以内はボールを動かしても BALL 層へ入らない。
+        // タイピング中に手のひらがボールに触れたときの誤爆を防ぐ。
+        //
+        // 150ms では足りなかった。60 WPM のタイピングは打鍵間隔が約 200ms
+        // あるため、ほぼ全ての文字間に抑制窓を超える隙ができ、そこで誤爆して
+        // いた。300ms は 40 WPM 相当。
+        //
+        // 抑制されるのはレイヤー切替だけで、ポインタ移動は影響を受けない
+        // (handle_event は常に ZMK_INPUT_PROC_CONTINUE を返す)。
+        // つまりカーソルは打鍵直後でも動き、クリックキーが使えるまで
+        // 300ms 待つだけ。
+        require-prior-idle-ms = <300>;
+
+        // ここに挙げた位置のキーは BALL 層を解除せず、逆にタイマーを
+        // 延長する。挙げていない位置のキーを押すと即座に解除する。
+        // = BALL 層で実際に使うキー(右手クラスタ + 左親指の修飾キー)だけを列挙。
+        //   row0:  5  6  7  8         LC(W) MCLK MB4 MB5
+        //   row1: 15 16 17 18         LEFT LCLK RCLK RIGHT
+        //   row2: 25 26 27 28         MO(SCROLL) SCRL_DN SCRL_UP LCTRL
+        //   row3: 33 35               trans(td_lctl) trans(mt LSHFT LANG2)
+        //
+        // 33/35 を入れているのは Ctrl+クリック / Shift+クリックのため。
+        // これらを外すと、修飾キーを押した瞬間に BALL 層が解除され、
+        // 続くクリックが L0 の &kp J などになってしまう。
+        //   ※ 左手 D F G(12-14) と親指 34 (td0 NAV) は trans だが、
+        //      押すと BALL 層を抜ける (通常の打鍵なので意図どおり)。
+        excluded-positions = <5 6 7 8 15 16 17 18 25 26 27 28 33 35>;
+    };
 };
 
 / {
-    // ボールが止まってから 500ms で BALL 層を抜ける。
-    // 上の excluded-positions により通常キーを打てば即座に抜けるので、
-    // クリックしやすいよう長めに取っても誤爆は増えない。
+    // ボールが止まり、かつ BALL 層のキーも操作されなくなってから
+    // 1000ms で BALL 層を抜ける。excluded-positions のキーは押下・離上で
+    // タイマーを延長するので、クリック連打中や矢印キー操作中は落ちない。
+    // 通常キーを打てば即座に抜けるため、長めに取っても誤爆は増えない。
     trackball_listener {
-        input-processors = <&zip_temp_layer BALL 500>;
+        input-processors = <&zip_sticky_temp_layer BALL 1000>;
     };
 
     behaviors {
