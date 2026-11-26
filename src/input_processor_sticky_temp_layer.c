@@ -25,8 +25,11 @@
 
 #define DT_DRV_COMPAT zmk_input_processor_sticky_temp_layer
 
+#include <stdlib.h>
+
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <drivers/input_processor.h>
 #include <zephyr/logging/log.h>
 #include <zmk/keymap.h>
@@ -42,6 +45,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 struct temp_layer_config {
     int16_t require_prior_idle_ms;
+    /* 発動に必要な累積移動量 (センサーのカウント数)。0 なら無効 = 1 カウントでも発動。 */
+    int32_t activation_threshold;
+    /* この時間だけ動きが無ければ累積をリセットする。0 なら減衰しない。 */
+    int32_t accumulation_timeout_ms;
     const uint16_t *excluded_positions;
     size_t num_positions;
 };
@@ -52,6 +59,9 @@ struct temp_layer_state {
     int64_t last_tapped_timestamp;
     /* handle_event で受けた param2 (ミリ秒)。キー押下からの延長に使う。 */
     uint32_t timeout_ms;
+    /* activation_threshold 用。発動したら 0 に戻す。 */
+    int32_t accumulated_distance;
+    int64_t last_movement_timestamp;
 };
 
 struct temp_layer_data {
@@ -96,9 +106,43 @@ static void update_layer_state(struct temp_layer_state *state, bool activate) {
         zmk_keymap_layer_activate(state->toggle_layer);
         LOG_DBG("Layer %d activated", state->toggle_layer);
     } else {
+        /* 次の発動判定を 0 から始める */
+        state->accumulated_distance = 0;
+        state->last_movement_timestamp = 0;
         zmk_keymap_layer_deactivate(state->toggle_layer);
         LOG_DBG("Layer %d deactivated", state->toggle_layer);
     }
+}
+
+/* 累積移動量がしきい値を超えたかを判定する。
+ *
+ * X/Y の相対移動イベントごとに |value| を足す。X と Y は別イベントで届くので
+ * 合算はマンハッタン距離になる。
+ * accumulation_timeout_ms より長く動きが無ければ累積を捨てる。これが無いと、
+ * レイヤーが一度も発動しない限り累積が増え続け、わずかなドリフトの積み重ねで
+ * いつか発動してしまう。 */
+static bool accumulated_movement_reached(const struct temp_layer_config *cfg,
+                                         struct temp_layer_state *state,
+                                         const struct input_event *event, int64_t now) {
+    if (event->type != INPUT_EV_REL ||
+        (event->code != INPUT_REL_X && event->code != INPUT_REL_Y)) {
+        return false;
+    }
+
+    if (cfg->accumulation_timeout_ms > 0 && state->last_movement_timestamp > 0 &&
+        (now - state->last_movement_timestamp) > cfg->accumulation_timeout_ms) {
+        LOG_DBG("Movement accumulation timed out, resetting");
+        state->accumulated_distance = 0;
+    }
+    state->last_movement_timestamp = now;
+
+    state->accumulated_distance += abs(event->value);
+    if (state->accumulated_distance < cfg->activation_threshold) {
+        return false;
+    }
+
+    state->accumulated_distance = 0;
+    return true;
 }
 
 struct layer_state_action {
@@ -283,8 +327,18 @@ static int temp_layer_handle_event(const struct device *dev, struct input_event 
     data->state.toggle_layer = param1;
     data->state.timeout_ms = param2;
 
-    if (!data->state.is_active &&
-        !should_quick_tap(cfg, data->state.last_tapped_timestamp, k_uptime_get())) {
+    const int64_t now = k_uptime_get();
+    bool may_activate =
+        !data->state.is_active && !should_quick_tap(cfg, data->state.last_tapped_timestamp, now);
+
+    /* しきい値が設定されている場合は、累積移動量が足りるまで発動させない。
+     * 抑制窓 (require-prior-idle-ms) の中では累積もしないので、
+     * タイピング中の微振動は蓄積されない。 */
+    if (may_activate && cfg->activation_threshold > 0) {
+        may_activate = accumulated_movement_reached(cfg, &data->state, event, now);
+    }
+
+    if (may_activate) {
         struct layer_state_action action = {.layer = param1, .activate = true};
 
         int err = k_msgq_put(&sticky_temp_layer_action_msgq, &action, K_MSEC(10));
@@ -343,6 +397,8 @@ ZMK_SUBSCRIPTION(processor_sticky_temp_layer, zmk_keycode_state_changed);
     static const uint16_t excluded_positions_##n[] = DT_INST_PROP(n, excluded_positions);          \
     static const struct temp_layer_config processor_sticky_temp_layer_config_##n = {                      \
         .require_prior_idle_ms = DT_INST_PROP_OR(n, require_prior_idle_ms, 0),                     \
+        .activation_threshold = DT_INST_PROP_OR(n, activation_threshold, 0),                       \
+        .accumulation_timeout_ms = DT_INST_PROP_OR(n, accumulation_timeout_ms, 0),                 \
         .excluded_positions = excluded_positions_##n,                                              \
         .num_positions = DT_INST_PROP_LEN(n, excluded_positions),                                  \
     };                                                                                             \

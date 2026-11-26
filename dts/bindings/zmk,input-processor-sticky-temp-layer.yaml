@@ -20,6 +20,24 @@ properties:
       Time in milliseconds that must pass after the last keystroke before the
       layer can be toggled.
 
+  activation-threshold:
+    type: int
+    required: false
+    default: 0
+    description: |
+      Minimum accumulated movement (in sensor counts) required before the layer
+      activates. X and Y arrive as separate events, so the accumulation is a
+      Manhattan sum. 0 disables the threshold, activating on any movement.
+
+  accumulation-timeout-ms:
+    type: int
+    required: false
+    default: 0
+    description: |
+      Discard the accumulated movement if no movement arrives for this long.
+      0 never discards, which lets small drifts add up until the threshold is
+      eventually crossed. Only meaningful with activation-threshold set.
+
   excluded-positions:
     type: array
     required: false
