@@ -53,8 +53,28 @@
         compatible = "zmk,input-processor-sticky-temp-layer";
         #input-processor-cells = <2>;
 
+        // 発動に必要な累積移動距離 (センサーのカウント数)。
+        // CONFIG_PMW3610_CPI=1200 と CPI_DIVIDOR=2 で報告は 600 カウント/インチ。
+        // 1 カウント = 約 0.042mm なので 100 ≒ 4.2mm。意図的にボールを回せば
+        // 超え、手のひらが軽く触れた程度では超えない。
+        //
+        // 累積は X/Y の相対移動イベントごとに |value| を足すマンハッタン距離。
+        // moNa2 側と同じ値。修飾キーを require-prior-idle-ms の判定から
+        // 外した (src/input_processor_sticky_temp_layer.c) ため、修飾キーを
+        // 押したまま止まっている間は抑制が効かない。その間の誤爆を抑えるのが
+        // このしきい値の役割。
+        activation-threshold = <100>;
+
+        // 500ms 動きが無ければ累積を捨てる。これが無いと、レイヤーが一度も
+        // 発動しない限り累積が増え続け、わずかなドリフトの積み重ねでいつか
+        // 発動する。入れることで「一続きの動きで 4.2mm」という意味になる。
+        accumulation-timeout-ms = <500>;
+
         // 直前の打鍵から 300ms 以内はボールを動かしても BALL 層へ入らない。
         // タイピング中に手のひらがボールに触れたときの誤爆を防ぐ。
+        // ただし修飾キー (Ctrl/Shift/Alt/GUI) は打鍵として数えない。
+        // Ctrl+クリックのように、修飾キーを押したままボールを動かして層に
+        // 入る操作を待たせないため。
         //
         // 150ms では足りなかった。60 WPM のタイピングは打鍵間隔が約 200ms
         // あるため、ほぼ全ての文字間に抑制窓を超える隙ができ、そこで誤爆して
@@ -81,28 +101,47 @@
 
         // ここに挙げた位置のキーは BALL 層を解除せず、逆にタイマーを
         // 延長する。挙げていない位置のキーを押すと即座に解除する。
-        // = BALL 層で実際に使うキー(右手クラスタ + 左親指の修飾キー)だけを列挙。
+        // = BALL 層で実際に使う右手クラスタのキーだけを列挙。
         //   row0:  5  6  7  8         LC(W) MCLK MB4 MB5
         //   row1: 15 16 17 18         LEFT LCLK RCLK RIGHT
         //   row2: 25 26 27 28         MO(SCROLL) SCRL_DN SCRL_UP LCTRL
-        //   row3: 33 35               trans(td_lctl) trans(mt LSHFT LANG2)
         //
-        // 33/35 を入れているのは Ctrl+クリック / Shift+クリックのため。
-        // これらを外すと、修飾キーを押した瞬間に BALL 層が解除され、
-        // 続くクリックが L0 の &kp J などになってしまう。
-        //   ※ 左手 D F G(12-14) と親指 34 (td0 NAV) は trans だが、
+        // 左親指の修飾キー 33 (td_lctl) と 35 (mt LSHFT LANG2) は、以前は
+        // ここに入れていた。Ctrl+クリック / Shift+クリックのとき、BALL 層に
+        // 入ったあとで修飾キーを押しても層が落ちないようにするためだった。
+        // 実際の操作は逆順 (修飾キーを押したままボールを動かして BALL 層に
+        // 入り、クリックする) なので、この登録は不要だった。
+        //
+        // 外したことで、左親指で Shift や Ctrl を押すと BALL 層が即座に
+        // 落ちる。大文字やショートカットの打ち始めがここなので、ボール操作の
+        // 直後に打鍵へ戻るとき、続く右手のキーがクリックにならずに済む。
+        //
+        // 修飾キーを押したままボールを動かす側は、require-prior-idle-ms の
+        // 抑制窓を越えてから動かす必要がある (修飾キーのキーコードが出てから
+        // 300ms)。離上では解除しないので、クリック後に修飾キーを離しても
+        // BALL 層は残る。
+        //   ※ 左手 D F G(12-14) と親指 34 (td0 NAV) も trans だが、
         //      押すと BALL 層を抜ける (通常の打鍵なので意図どおり)。
-        excluded-positions = <5 6 7 8 15 16 17 18 25 26 27 28 33 35>;
+        excluded-positions = <5 6 7 8 15 16 17 18 25 26 27 28>;
     };
 };
 
 / {
     // ボールが止まり、かつ BALL 層のキーも操作されなくなってから
-    // 1000ms で BALL 層を抜ける。excluded-positions のキーは押下・離上で
+    // 600ms で BALL 層を抜ける。excluded-positions のキーは押下・離上で
     // タイマーを延長するので、クリック連打中や矢印キー操作中は落ちない。
-    // 通常キーを打てば即座に抜けるため、長めに取っても誤爆は増えない。
+    //
+    // 以前は 1000ms だった。ボールを止めたあと右手のホーム列が 1 秒間
+    // マウスボタンのままで、その間に文字を打つとクリックや LC(W) になる。
+    // しかも excluded-positions のキーなのでタイマーがさらに延び、
+    // 誤打が続くほど BALL 層から抜けられなくなっていた。
+    //
+    // この 600ms が効くのは「ボールを止めてから次の操作までの間」だけ。
+    // ただしこの値は延長の長さも兼ねるので、600ms より長い間隔で
+    // ゆっくりクリックを繰り返す操作では落ちる。その場合は
+    // hold-positions のキーを押しながら操作する。
     trackball_listener {
-        input-processors = <&zip_sticky_temp_layer BALL 1000>;
+        input-processors = <&zip_sticky_temp_layer BALL 600>;
     };
 
     behaviors {
@@ -305,16 +344,28 @@
 
         // L4: BALL (マウスボタン / スクロール起動)
         //
-        // row1 の最右 (位置19 / 右小指ホーム) は &none のままだが、入力プロセッサの
-        // hold-positions に登録してあり「押している間 BALL 層を維持する」キーとして
-        // 働く。キーコードは送らないので &none でよい。
+        // マウスで使う右手クラスタ以外はすべて &trans にしてある。これらのキーは
+        // excluded-positions に入っていないので押すと BALL 層を抜け、同時に通常
+        // レイヤーのキーとして入力される。&none だと押下そのものが何も起こさず、
+        // ボール操作の直後の 1 打目が消えていた (キーの割り当てはキーマップ側が
+        // 先に解決するため)。
+        //
+        // 例外は row1 の最右 (位置19 / 右小指ホーム) で、ここだけ &none のまま。
+        // 入力プロセッサの hold-positions に登録してあり「押している間 BALL 層を
+        // 維持する」キーとして働く。キーコードを送らせたくないので &none にする。
+        //
+        // 右親指の 2 つ (位置36 = td3 NUM / 位置37 = td1 LALT) は &trans にしてある。
+        // この 2 つは excluded-positions に入っていないので押すと BALL 層を抜けるが、
+        // &none だと押下そのものが何も起こさず、1 回目の押下が無駄になっていた
+        // (キーの割り当てはキーマップ側が先に解決するため)。&trans なら通常
+        // レイヤーのキーとして働き、同時に BALL 層を抜ける。
         ball_layer {
             display-name = "BALL";
             bindings = <
-&none  &none  &none       &none      &none                       &kp LC(W)   &mkp MCLK       &mkp MB4      &mkp MB5   &none
-&none  &none  &trans     &trans     &trans                       &kp LEFT    &mkp LCLK       &mkp RCLK     &kp RIGHT  &none
-&none  &none  &none       &none      &none                       &mo SCROLL  &msc SCRL_DOWN  &msc SCRL_UP  &kp LCTRL  &none
-&none  &none  &none  &trans      &trans       &trans         &none       &none                                   &none
+&trans &trans &trans      &trans     &trans                      &kp LC(W)   &mkp MCLK       &mkp MB4      &mkp MB5   &trans
+&trans &trans &trans     &trans     &trans                       &kp LEFT    &mkp LCLK       &mkp RCLK     &kp RIGHT  &none
+&trans &trans &trans      &trans     &trans                      &mo SCROLL  &msc SCRL_DOWN  &msc SCRL_UP  &kp LCTRL  &trans
+&trans &trans &trans &trans      &trans       &trans         &trans      &trans                                  &trans
             >;
         };
 
